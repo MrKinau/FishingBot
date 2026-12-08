@@ -153,6 +153,7 @@ public class PacketRegistry {
             if (flow == ProtocolFlow.INCOMING_PACKET) {
                 switch (mojangPacketId) {
                     case "minecraft:login_disconnect": return PacketInLoginDisconnect.class;
+                    case "minecraft:key":
                     case "minecraft:hello": return PacketInEncryptionRequest.class;
                     case "minecraft:login_finished":
                     case "minecraft:game_profile": return PacketInLoginSuccess.class;

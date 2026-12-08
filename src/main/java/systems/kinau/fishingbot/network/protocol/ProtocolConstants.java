@@ -76,6 +76,7 @@ public class ProtocolConstants {
     public static final int MC_26_1 = registerVersion(775, "26.1", "26.1.1", "26.1.2");
     public static final int MC_26_2 = registerVersion(776, "26.2");
     public static final int MC_26_3 = registerVersion(777, "26.3");
+    public static final int MC_26_4_RC_2 = registerSnapshotVersion(353, "26.4-rc2");
 
     public static int getSnapshotVersion(int snapshotNumber) {
         return (1 << 30) | snapshotNumber;

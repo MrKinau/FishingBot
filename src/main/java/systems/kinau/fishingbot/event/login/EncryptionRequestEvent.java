@@ -15,6 +15,7 @@ import java.security.PublicKey;
 @AllArgsConstructor
 public class EncryptionRequestEvent extends Event {
 
+    private long salt;
     private String serverId;
     private PublicKey publicKey;
     private byte[] verifyToken;

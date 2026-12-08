@@ -25,6 +25,7 @@ import java.security.PublicKey;
 @NoArgsConstructor
 public class PacketInEncryptionRequest extends Packet {
 
+    private long salt;
     private String serverId;
     private PublicKey publicKey;
     private byte[] verifyToken;
@@ -35,13 +36,16 @@ public class PacketInEncryptionRequest extends Packet {
 
     @Override
     public void read(ByteArrayDataInputWrapper in, NetworkHandler networkHandler, int length, int protocolId) throws IOException {
+        if (protocolId >= ProtocolConstants.MC_26_4_RC_2)
+            this.salt = in.readLong();
         this.serverId = readString(in);
-        this.publicKey = CryptManager.decodePublicKey(readBytesFromStream(in));
-        this.verifyToken = readBytesFromStream(in);
+        this.publicKey = CryptManager.decodePublicKey(readBytesFromStream(in), protocolId);
+        if (protocolId < ProtocolConstants.MC_26_4_RC_2)
+            this.verifyToken = readBytesFromStream(in);
 
         if (protocolId >= ProtocolConstants.MC_1_20_5)
             this.shouldAuthenticate = in.readBoolean();
 
-        FishingBot.getInstance().getCurrentBot().getEventManager().callEvent(new EncryptionRequestEvent(serverId, publicKey, verifyToken, shouldAuthenticate));
+        FishingBot.getInstance().getCurrentBot().getEventManager().callEvent(new EncryptionRequestEvent(salt, serverId, publicKey, verifyToken, shouldAuthenticate));
     }
 }
