@@ -5,7 +5,12 @@
 
 package systems.kinau.fishingbot.modules;
 
+import com.google.common.primitives.Bytes;
+import com.google.common.primitives.Ints;
+import com.google.common.primitives.Longs;
+import com.google.gson.JsonObject;
 import lombok.Getter;
+import org.apache.commons.codec.binary.Base32;
 import systems.kinau.fishingbot.FishingBot;
 import systems.kinau.fishingbot.event.EventHandler;
 import systems.kinau.fishingbot.event.Listener;
@@ -34,13 +39,23 @@ import systems.kinau.fishingbot.network.protocol.play.PacketOutAcknowledgeConfig
 import systems.kinau.fishingbot.network.utils.CryptManager;
 import systems.kinau.fishingbot.utils.UUIDUtils;
 
+import javax.crypto.KDF;
+import javax.crypto.KeyAgreement;
+import javax.crypto.Mac;
 import javax.crypto.SecretKey;
-import java.io.BufferedReader;
+import javax.crypto.spec.HKDFParameterSpec;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.math.BigInteger;
-import java.net.URL;
-import java.net.URLEncoder;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.PublicKey;
+import java.security.SecureRandom;
+import java.security.spec.NamedParameterSpec;
+import java.util.Arrays;
 
 public class LoginModule extends Module implements Listener {
 
@@ -65,27 +80,96 @@ public class LoginModule extends Module implements Listener {
     public void onEncryptionRequest(EncryptionRequestEvent event) {
         NetworkHandler networkHandler = FishingBot.getInstance().getCurrentBot().getNet();
 
-        // Set public key
-        networkHandler.setPublicKey(event.getPublicKey());
+        SecureRandom random = new SecureRandom();
+        int protocolId = FishingBot.getInstance().getCurrentBot().getServerProtocol();
 
-        // Generate & Set secret key
-        SecretKey secretKey = CryptManager.createNewSharedKey();
-        networkHandler.setSecretKey(secretKey);
+        if (protocolId >= ProtocolConstants.MC_26_4) {
+            byte[] signature;
+            try {
+                String clientName = getUserName();
+                KeyPair clientKeyPair = CryptManager.createNewKeyPair(random, protocolId);
 
-        byte[] serverIdHash = CryptManager.getServerIdHash(event.getServerId().trim(), event.getPublicKey(), secretKey);
-        if(serverIdHash == null) {
-            FishingBot.getI18n().severe("module-login-hash-error");
-            FishingBot.getInstance().getCurrentBot().setRunning(false);
-            return;
+                String serverName = event.getServerId();
+                PublicKey serverKey = event.getPublicKey();
+                String connectionParams = "a=" + serverName + ";b=" + clientName + ";protocol=" + protocolId;
+                String authParams = "a=" + serverName + ";b=" + clientName;
+
+                KeyAgreement keyAgreement = KeyAgreement.getInstance("XDH");
+                keyAgreement.init(clientKeyPair.getPrivate(), NamedParameterSpec.X25519);
+                keyAgreement.doPhase(serverKey, true);
+                byte[] sharedSecret = keyAgreement.generateSecret();
+                KDF kdf = KDF.getInstance("HKDF-SHA256");
+                HKDFParameterSpec.Builder kdfExtract = HKDFParameterSpec.ofExtract()
+                        .addIKM(sharedSecret)
+                        .addSalt(Longs.toByteArray(event.getSalt()))
+                        .addSalt(Bytes.concat(Longs.toByteArray(3195254534265565831L), Longs.toByteArray(8302438179253405948L), Longs.toByteArray(6794457759077931664L)));
+                SecretKey aToB = kdf.deriveKey("AES", kdfExtract.thenExpand(("a_to_b;" + connectionParams).getBytes(StandardCharsets.UTF_8), 16));
+                SecretKey bToA = kdf.deriveKey("AES", kdfExtract.thenExpand(("b_to_a;" + connectionParams).getBytes(StandardCharsets.UTF_8), 16));
+                SecretKey authSignatureKey = kdf.deriveKey(
+                        "HmacSHA256", kdfExtract.thenExpand(("authenticate;" + authParams).getBytes(StandardCharsets.UTF_8), 32)
+                );
+                SecretKey integritySignatureKey = kdf.deriveKey(
+                        "HmacSHA256", kdfExtract.thenExpand(("verify;" + authParams).getBytes(StandardCharsets.UTF_8), 32)
+                );
+
+                {
+                    Mac mac = Mac.getInstance("HmacSHA256");
+                    mac.init(integritySignatureKey);
+                    mac.update(Ints.toByteArray(protocolId));
+                    mac.update((byte) 43);
+                    mac.update(Longs.toByteArray(event.getSalt()));
+                    mac.update((byte) 43);
+                    mac.update((byte) (event.isShouldAuthenticate() ? 1 : 2));
+                    mac.update((byte) 43);
+                    mac.update(serverName.getBytes(StandardCharsets.UTF_8));
+                    mac.update((byte) 43);
+                    mac.update(serverKey.getEncoded());
+                    mac.update((byte) 43);
+                    mac.update(clientName.getBytes(StandardCharsets.UTF_8));
+                    mac.update((byte) 43);
+                    mac.update(clientKeyPair.getPublic().getEncoded());
+                    signature = mac.doFinal();
+                }
+
+                if (event.isShouldAuthenticate()) {
+                    byte[] authDigest;
+
+                    Mac mac = Mac.getInstance("HmacSHA256");
+                    mac.init(authSignatureKey);
+                    mac.update(serverKey.getEncoded());
+                    mac.update((byte)43);
+                    mac.update(clientKeyPair.getPublic().getEncoded());
+                    authDigest = mac.doFinal();
+                    String hexStr = Base32.builder().setHexEncodeTable(true).get().encodeToString(Arrays.copyOf(authDigest, 25));
+                    sendSessionRequest(FishingBot.getInstance().getCurrentBot().getAuthData().getUuid(), FishingBot.getInstance().getCurrentBot().getAuthData().getAccessToken(), hexStr);
+                }
+
+                networkHandler.sendPacket(new PacketOutEncryptionResponse(clientKeyPair.getPublic(), signature));
+            } catch (Exception e) {
+                throw new IllegalStateException("Protocol error", e);
+            }
+        } else {
+            // Set public key
+            networkHandler.setPublicKey(event.getPublicKey());
+
+            // Generate & Set secret key
+            SecretKey secretKey = CryptManager.createNewSharedKey(random, protocolId);
+            networkHandler.setSecretKey(secretKey);
+
+            byte[] serverIdHash = CryptManager.getServerIdHash(event.getServerId().trim(), event.getPublicKey(), secretKey);
+            if (serverIdHash == null) {
+                FishingBot.getI18n().severe("module-login-hash-error");
+                FishingBot.getInstance().getCurrentBot().setRunning(false);
+                return;
+            }
+
+            String var5 = new BigInteger(serverIdHash).toString(16);
+            sendSessionRequest(FishingBot.getInstance().getCurrentBot().getAuthData().getUuid(), FishingBot.getInstance().getCurrentBot().getAuthData().getAccessToken(), var5);
+
+            networkHandler.sendPacket(new PacketOutEncryptionResponse(event.getServerId(), event.getPublicKey(), event.getVerifyToken(), secretKey));
+            networkHandler.activateEncryption();
+            networkHandler.decryptInputStream();
         }
-
-        String var5 = new BigInteger(serverIdHash).toString(16);
-        sendSessionRequest(FishingBot.getInstance().getCurrentBot().getAuthData().getUsername(),
-                "token:" + FishingBot.getInstance().getCurrentBot().getAuthData().getAccessToken() + ":" + UUIDUtils.withoutDashes(FishingBot.getInstance().getCurrentBot().getAuthData().getUuid()), var5);
-
-        networkHandler.sendPacket(new PacketOutEncryptionResponse(event.getServerId(), event.getPublicKey(), event.getVerifyToken(), secretKey));
-        networkHandler.activateEncryption();
-        networkHandler.decryptInputStream();
     }
 
     @EventHandler
@@ -171,31 +255,26 @@ public class LoginModule extends Module implements Listener {
         }
     }
 
-    private String sendSessionRequest(String user, String session, String serverid) {
+    private String sendSessionRequest(String profileId, String accessToken, String serverId) {
         try {
-            return sendGetRequest("http://session.minecraft.net/game/joinserver.jsp"
-                    + "?user=" + urlEncode(user)
-                    + "&sessionId=" + urlEncode(session)
-                    + "&serverId=" + urlEncode(serverid));
-        } catch (IOException e) {
-            e.printStackTrace();
+            JsonObject requestData = new JsonObject();
+            requestData.addProperty("accessToken", accessToken);
+            requestData.addProperty("selectedProfile", UUIDUtils.withoutDashes(profileId));
+            requestData.addProperty("serverId", serverId);
+            HttpRequest request = HttpRequest.newBuilder()
+                    .header("Content-Type", "application/json")
+                    .uri(URI.create("https://sessionserver.mojang.com/session/minecraft/join"))
+                    .POST(HttpRequest.BodyPublishers.ofString(requestData.toString()))
+                    .build();
+            try (HttpClient client = HttpClient.newBuilder().build()) {
+                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                FishingBot.getLog().info("STATUS CODE: " + response.statusCode());
+                FishingBot.getLog().info("RESPONSE BODY: " + response.body());
+                return response.body();
+            }
+        } catch (IOException | InterruptedException ex) {
+            ex.printStackTrace();
             return "";
         }
-    }
-
-    private String sendGetRequest(String url) {
-        try {
-            URL var4 = new URL(url);
-            BufferedReader var5 = new BufferedReader(new InputStreamReader(var4.openStream()));
-            String var6 = var5.readLine();
-            var5.close();
-            return var6;
-        } catch (IOException var7) {
-            return var7.toString();
-        }
-    }
-
-    private String urlEncode(String par0Str) throws IOException {
-        return URLEncoder.encode(par0Str, "UTF-8");
     }
 }

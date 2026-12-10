@@ -36,11 +36,11 @@ public class PacketInEncryptionRequest extends Packet {
 
     @Override
     public void read(ByteArrayDataInputWrapper in, NetworkHandler networkHandler, int length, int protocolId) throws IOException {
-        if (protocolId >= ProtocolConstants.MC_26_4_RC_2)
+        if (protocolId >= ProtocolConstants.MC_26_4)
             this.salt = in.readLong();
         this.serverId = readString(in);
         this.publicKey = CryptManager.decodePublicKey(readBytesFromStream(in), protocolId);
-        if (protocolId < ProtocolConstants.MC_26_4_RC_2)
+        if (protocolId < ProtocolConstants.MC_26_4)
             this.verifyToken = readBytesFromStream(in);
 
         if (protocolId >= ProtocolConstants.MC_1_20_5)

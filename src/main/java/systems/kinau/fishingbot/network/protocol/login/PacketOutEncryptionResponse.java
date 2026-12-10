@@ -29,39 +29,63 @@ import java.util.Random;
 @AllArgsConstructor
 public class PacketOutEncryptionResponse extends Packet {
 
+    // pre 26.4 crypto
     private String serverId;
-    private PublicKey publicKey;
+    private PublicKey serverPublicKey;
     private byte[] verifyToken;
-    private SecretKey secretKey;
+    private SecretKey clientSecretKey;
+
+    // post 26.4 crypto
+    private PublicKey clientPublicKey;
+    private byte[] signature;
+
+    public PacketOutEncryptionResponse(PublicKey clientPublicKey, byte[] signature) {
+        this.clientPublicKey = clientPublicKey;
+        this.signature = signature;
+    }
+
+    public PacketOutEncryptionResponse(String serverId, PublicKey serverPublicKey, byte[] verifyToken, SecretKey clientSecretKey) {
+        this.serverId = serverId;
+        this.serverPublicKey = serverPublicKey;
+        this.verifyToken = verifyToken;
+        this.clientSecretKey = clientSecretKey;
+    }
 
     @Override
     public void write(ByteArrayDataOutput out, int protocolId) throws IOException {
-        byte[] sharedSecret = CryptManager.encryptData(getPublicKey(), getSecretKey().getEncoded());
-        byte[] verifyToken = CryptManager.encryptData(getPublicKey(), getVerifyToken());
-        writeVarInt(sharedSecret.length, out);
-        out.write(sharedSecret);
-        if (protocolId < ProtocolConstants.MC_1_19 || protocolId > ProtocolConstants.MC_1_19_1) {
-            writeVarInt(verifyToken.length, out);
-            out.write(verifyToken);
+        if (protocolId >= ProtocolConstants.MC_26_4) {
+            byte[] encodedClientKey = clientPublicKey.getEncoded();
+            Packet.writeVarInt(encodedClientKey.length, out);
+            out.write(encodedClientKey);
+            out.write(signature);
         } else {
-            AuthData.ProfileKeys keys = FishingBot.getInstance().getCurrentBot().getAuthData().getProfileKeys();
-            out.writeBoolean(keys == null);
-            if (keys == null) {
+            byte[] sharedSecret = CryptManager.encryptData(getServerPublicKey(), getClientSecretKey().getEncoded());
+            byte[] verifyToken = CryptManager.encryptData(getServerPublicKey(), getVerifyToken());
+            writeVarInt(sharedSecret.length, out);
+            out.write(sharedSecret);
+            if (protocolId < ProtocolConstants.MC_1_19 || protocolId > ProtocolConstants.MC_1_19_1) {
                 writeVarInt(verifyToken.length, out);
                 out.write(verifyToken);
             } else {
-                long salt = new Random().nextLong();
-                byte[] signed = CryptManager.sign(keys, signature -> {
-                    try {
-                        signature.update(getVerifyToken());
-                        signature.update(Longs.toByteArray(salt));
-                    } catch (SignatureException e) {
-                        e.printStackTrace();
-                    }
-                });
-                out.writeLong(salt);
-                writeVarInt(signed.length, out);
-                out.write(signed);
+                AuthData.ProfileKeys keys = FishingBot.getInstance().getCurrentBot().getAuthData().getProfileKeys();
+                out.writeBoolean(keys == null);
+                if (keys == null) {
+                    writeVarInt(verifyToken.length, out);
+                    out.write(verifyToken);
+                } else {
+                    long salt = new Random().nextLong();
+                    byte[] signed = CryptManager.sign(keys, signature -> {
+                        try {
+                            signature.update(getVerifyToken());
+                            signature.update(Longs.toByteArray(salt));
+                        } catch (SignatureException e) {
+                            e.printStackTrace();
+                        }
+                    });
+                    out.writeLong(salt);
+                    writeVarInt(signed.length, out);
+                    out.write(signed);
+                }
             }
         }
     }

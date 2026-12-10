@@ -41,6 +41,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.InvalidAlgorithmParameterException;
 import java.security.InvalidKeyException;
 import java.security.Key;
 import java.security.KeyFactory;
@@ -55,6 +56,7 @@ import java.security.Security;
 import java.security.Signature;
 import java.security.SignatureException;
 import java.security.spec.InvalidKeySpecException;
+import java.security.spec.NamedParameterSpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.time.Instant;
 import java.util.List;
@@ -79,20 +81,26 @@ public class CryptManager {
     /**
      * Generate a new shared secret AES key from a secure random source
      */
-    public static SecretKey createNewSharedKey() {
+    public static SecretKey createNewSharedKey(SecureRandom random, int protocolId) {
         CipherKeyGenerator var0 = new CipherKeyGenerator();
         var0.init(new KeyGenerationParameters(new SecureRandom(), 128));
         return new SecretKeySpec(var0.generateKey(), "AES");
     }
 
-    public static KeyPair createNewKeyPair() {
+    public static KeyPair createNewKeyPair(SecureRandom random, int protocolId) {
         try {
-            KeyPairGenerator var0 = KeyPairGenerator.getInstance("RSA");
-            var0.initialize(1024);
-            return var0.generateKeyPair();
-        } catch (NoSuchAlgorithmException var1) {
-            var1.printStackTrace();
-            System.err.println("Key pair generation failed!");
+            if (protocolId >= ProtocolConstants.MC_26_4) {
+                KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("XDH");
+                keyPairGenerator.initialize(NamedParameterSpec.X25519, random);
+                return keyPairGenerator.generateKeyPair();
+            } else {
+                KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+                generator.initialize(1024, random);
+                return generator.generateKeyPair();
+            }
+        } catch (NoSuchAlgorithmException | InvalidAlgorithmParameterException ex) {
+            ex.printStackTrace();
+            FishingBot.getLog().severe("Key pair generation failed!");
             return null;
         }
     }
@@ -136,7 +144,7 @@ public class CryptManager {
     public static PublicKey decodePublicKey(byte[] par0ArrayOfByte, int protocolId) {
         try {
             X509EncodedKeySpec var1 = new X509EncodedKeySpec(par0ArrayOfByte);
-            KeyFactory var2 = KeyFactory.getInstance(protocolId >= ProtocolConstants.MC_26_4_RC_2 ? "XDH" : "RSA");
+            KeyFactory var2 = KeyFactory.getInstance(protocolId >= ProtocolConstants.MC_26_4 ? "XDH" : "RSA");
             return var2.generatePublic(var1);
         } catch (NoSuchAlgorithmException var3) {
             var3.printStackTrace();

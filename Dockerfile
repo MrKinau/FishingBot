@@ -1,9 +1,9 @@
-FROM maven:3.8.5-eclipse-temurin-16 as builder
+FROM maven:3-eclipse-temurin-25 AS builder
 WORKDIR /srv/build
 COPY . .
 RUN mvn package
 
-FROM eclipse-temurin:21-jre
+FROM eclipse-temurin:25-jre
 COPY --from=builder /srv/build/target/FishingBot-*.jar /usr/lib/fishingbot/FishingBot.jar
 COPY ./docker/docker-entrypoint.sh /
 COPY docker/fishing-bot /usr/bin/fishing-bot
